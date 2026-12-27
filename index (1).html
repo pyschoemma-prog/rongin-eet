@@ -1,0 +1,174 @@
+<!DOCTYPE html>
+<html lang="bn">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<title>রঙিন ইট</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0;user-select:none;-webkit-user-select:none}
+body{background:#123c46;color:#fff7e0;font-family:system-ui,sans-serif;min-height:100vh;display:flex;flex-direction:column;align-items:center;padding:calc(16px + env(safe-area-inset-top)) 12px 16px;overflow:hidden;touch-action:none}
+header{width:min(94vw,420px);display:flex;justify-content:space-between;align-items:end;margin-bottom:12px}
+#score{font-size:44px;font-weight:800;color:#ffd23f}
+#board{width:min(94vw,420px);aspect-ratio:1;display:grid;grid-template-columns:repeat(8,1fr);grid-template-rows:repeat(8,1fr);gap:3px;background:#082a32;padding:6px;border:4px solid #ffd23f;border-radius:12px}
+.c{background:#164a56;border-radius:5px}
+.f,.b{box-shadow:inset 0 4px 0 #fff5,inset 0 -4px 0 #0004}
+.ghost{opacity:.45}
+.pop{animation:pop .3s}
+@keyframes pop{50%{background:#fff;transform:scale(1.2)}}
+#tray{width:min(94vw,420px);display:flex;margin-top:18px;height:130px}
+.slot{flex:1;display:flex;align-items:center;justify-content:center}
+.p{display:grid;gap:2px}
+.b{border-radius:4px}
+.drag{position:fixed;pointer-events:none;z-index:5}
+#msg{height:30px;margin-top:8px;font-size:22px;font-weight:800;color:#ffd23f}
+.over{position:fixed;inset:0;background:#06181df0;display:none;flex-direction:column;align-items:center;justify-content:center;gap:16px;z-index:10;text-align:center;padding:20px}
+button{font:700 20px system-ui;padding:14px 34px;border:0;border-radius:30px;background:#ffd23f;color:#123c46}
+button:disabled{opacity:.4}
+#adbox{width:min(90vw,340px);height:260px;border:3px dashed #ffd23f;display:flex;align-items:center;justify-content:center}
+</style>
+</head>
+<body>
+<header><div>স্কোর<div id="score">0</div></div><div>সেরা: <b id="best">0</b></div></header>
+<div id="board"></div>
+<div id="msg"></div>
+<div id="tray"></div>
+<div class="over" id="ad"><div id="adbox">এখানে বিজ্ঞাপন দেখাবে</div><button id="skip"></button></div>
+<div class="over" id="end"><h1>খেলা শেষ</h1><p id="final"></p><button id="again">আবার খেলুন</button></div>
+<script>
+// ===== বিজ্ঞাপন সেটিং =====
+// এটা Google-এর TEST আইডি। আসল অ্যাপ ছাড়ার আগে নিজের AdMob আইডি বসান।
+const AD_ID='ca-app-pub-3940256099942544/1033173712';
+const AdMob=window.Capacitor?.Plugins?.AdMob;
+async function prepareAd(){try{await AdMob?.prepareInterstitial({adId:AD_ID})}catch(e){}}
+AdMob?.initialize().then(prepareAd).catch(()=>{});
+
+async function showAd(done){
+  if(AdMob){
+    try{await AdMob.showInterstitial()}catch(e){}
+    prepareAd();done();return;
+  }
+  // ব্রাউজারে: নমুনা বিজ্ঞাপন
+  let t=3;ad.style.display='flex';skip.disabled=true;skip.textContent=t;
+  const i=setInterval(()=>{
+    if(--t){skip.textContent=t;return}
+    clearInterval(i);skip.disabled=false;skip.textContent='বন্ধ করুন';
+  },1000);
+  skip.onclick=()=>{ad.style.display='none';done()};
+}
+
+// ===== গেম =====
+const $=id=>document.getElementById(id);
+const board=$('board'),tray=$('tray'),ad=$('ad'),skip=$('skip');
+const COLORS=['#ff5d5d','#ffa62b','#4cd964','#3fc1ff','#c77dff','#ff6fb5'];
+const SHAPES=['1','11','111','1111','11111','1/1','1/1/1','1/1/1/1','11/11','111/111/111','111/111',
+'11/11/11','10/11','01/11','11/10','11/01','100/100/111','001/001/111','111/100/100','111/001/001',
+'111/010','010/111','10/11/10','01/11/01','110/011','011/110','10/10/11','01/01/11'];
+let grid,cells,pieces,score,combo,busy,best=0;
+try{best=+localStorage.getItem('eet-best')||0}catch(e){}
+
+let actx;
+function beep(f){try{
+  actx=actx||new AudioContext();
+  const o=actx.createOscillator(),g=actx.createGain();
+  o.frequency.value=f;g.gain.setValueAtTime(.15,actx.currentTime);
+  g.gain.exponentialRampToValueAtTime(.001,actx.currentTime+.2);
+  o.connect(g).connect(actx.destination);o.start();o.stop(actx.currentTime+.2);
+}catch(e){}}
+
+const rand=a=>a[Math.random()*a.length|0];
+const make=()=>({m:rand(SHAPES).split('/').map(r=>[...r].map(Number)),color:rand(COLORS)});
+const fits=(m,y,x)=>m.every((r,i)=>r.every((v,j)=>!v||(y+i>=0&&y+i<8&&x+j>=0&&x+j<8&&!grid[y+i][x+j])));
+const anyFit=m=>grid.some((r,y)=>r.some((_,x)=>fits(m,y,x)));
+
+function start(){
+  grid=Array.from({length:8},()=>Array(8).fill(null));
+  score=combo=0;busy=false;board.innerHTML='';
+  cells=[...Array(64)].map(()=>board.appendChild(document.createElement('div')));
+  deal();draw();
+}
+function deal(){
+  // অন্তত একটা টুকরো যেন বসানো যায়
+  for(let n=0;n<50;n++){pieces=[make(),make(),make()];if(pieces.some(p=>anyFit(p.m)))break}
+  drawTray();
+}
+function draw(){
+  cells.forEach((c,i)=>{const v=grid[i>>3][i%8];c.className=v?'c f':'c';c.style.background=v||''});
+  $('score').textContent=score;$('best').textContent=best;
+}
+function pieceEl(p,size){
+  const d=document.createElement('div');d.className='p';
+  d.style.gridTemplateColumns=`repeat(${p.m[0].length},${size}px)`;
+  p.m.flat().forEach(v=>{const b=document.createElement('div');b.style.height=size+'px';
+    if(v){b.className='b';b.style.background=p.color}d.appendChild(b)});
+  return d;
+}
+function drawTray(){
+  tray.innerHTML='';
+  pieces.forEach((p,i)=>{
+    const s=document.createElement('div');s.className='slot';tray.appendChild(s);
+    if(!p)return;
+    s.appendChild(pieceEl(p,20));
+    if(!anyFit(p.m))s.style.opacity=.3;
+    s.onpointerdown=e=>drag(e,i,s);
+  });
+}
+function drag(e,i,slot){
+  if(busy)return;busy=true;
+  const p=pieces[i],size=cells[0].offsetWidth,el=pieceEl(p,size);
+  el.classList.add('drag');document.body.appendChild(el);
+  slot.firstChild.style.visibility='hidden';
+  let spot=null;
+  const move=ev=>{
+    const left=ev.clientX-el.offsetWidth/2,top=ev.clientY-el.offsetHeight-50;
+    el.style.left=left+'px';el.style.top=top+'px';
+    const r=cells[0].getBoundingClientRect(),step=size+3;
+    const x=Math.round((left-r.left)/step),y=Math.round((top-r.top)/step);
+    draw();spot=fits(p.m,y,x)?[y,x]:null;
+    if(spot)p.m.forEach((row,a)=>row.forEach((v,b)=>{if(v){
+      const c=cells[(y+a)*8+x+b];c.classList.add('ghost');c.style.background=p.color}}));
+  };
+  const up=ev=>{
+    removeEventListener('pointermove',move);removeEventListener('pointerup',up);removeEventListener('pointercancel',up);
+    el.remove();busy=false;
+    if(spot&&ev.type==='pointerup')place(i,...spot);else{draw();drawTray()}
+  };
+  addEventListener('pointermove',move);addEventListener('pointerup',up);addEventListener('pointercancel',up);
+  move(e);
+}
+function place(i,y,x){
+  const p=pieces[i];busy=true;
+  p.m.forEach((r,a)=>r.forEach((v,b)=>{if(v){grid[y+a][x+b]=p.color;score+=1}}));
+  pieces[i]=null;beep(300);
+  const rows=[...Array(8).keys()].filter(r=>grid[r].every(Boolean));
+  const cols=[...Array(8).keys()].filter(c=>grid.every(r=>r[c]));
+  const lines=rows.length+cols.length;
+  combo=lines?combo+1:0;
+  score+=lines*10*lines*(combo||1);
+  draw();
+  if(lines){
+    cells.forEach((c,k)=>{if(rows.includes(k>>3)||cols.includes(k%8))c.classList.add('pop')});
+    $('msg').textContent=combo>1?`কম্বো ×${combo}`:lines>1?'দারুণ!':'বাহ!';
+    beep(500+combo*100);
+  }
+  setTimeout(()=>{
+    rows.forEach(r=>grid[r].fill(null));
+    cols.forEach(c=>grid.forEach(r=>r[c]=null));
+    $('msg').textContent='';
+    if(score>best){best=score;try{localStorage.setItem('eet-best',best)}catch(e){}}
+    draw();busy=false;
+    if(pieces.every(q=>!q))deal();else drawTray();
+    if(!pieces.some(q=>q&&anyFit(q.m)))gameOver();
+  },lines?350:0);
+}
+function gameOver(){
+  busy=true;
+  setTimeout(()=>showAd(()=>{
+    $('final').textContent=`আপনার স্কোর ${score}, সেরা ${best}`;
+    $('end').style.display='flex';
+  }),900);
+}
+$('again').onclick=()=>{$('end').style.display='none';start()};
+start();
+</script>
+</body>
+</html>
